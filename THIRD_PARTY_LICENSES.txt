@@ -1,4 +1,4 @@
-his project includes code derived from third-party projects.
+This project includes code derived from third-party projects.
 
 ------------------------------------------------------------
 three.js
