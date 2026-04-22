@@ -7,6 +7,7 @@
 #include "Misc/DateTime.h"
 #include "HAL/PlatformFileManager.h"
 #include "Engine/Engine.h"
+#include "AvatarOffset.h"
 #include <Kismet/GameplayStatics.h>
 
 /**
@@ -410,6 +411,13 @@ void UBVHAnimation::ParseFrame(const FString& Line) {
     for (int i = 0; i < this->joints.Num(); i++) {
         FMatrix mat = parseLocalTransformMatrix(this->joints[i], Tokens, counter);
 
+        // Apply Offset in Parsing of local Hip data.
+        UAvatarOffset* Aoffset = this->GetOwner()->FindComponentByClass<UAvatarOffset>();
+        
+        if (i == 0 && Aoffset) {
+			Aoffset->CalculateOffetsFromAlignmentTarget();
+            Aoffset->RepositionAndRotationAroundOffset(&mat);
+        }
         if (this->joints[i]->GetParentID() >= 0) {
             mat = mat * frame[this->joints[i]->GetParentID()]; // right hand first, opposite to Unity
         }
@@ -511,21 +519,44 @@ void UBVHAnimation::SetUPoseableMesh(UPoseableMeshComponent* avatar)
 void UBVHAnimation::VisualizeFrame(int frame) {
     // Visualize the specified frame on the mesh
     if (frame < frames.Num()) {
-        /*FVector origin = this->frames[frame].data[0].GetOrigin();
-        Avatar->GetOwner()->SetActorLocation(FVector(origin.X, origin.Y, 0) + this->basePosition, false, nullptr, ETeleportType::None);
+        FVector origin = this->frames[frame].data[0].GetOrigin();
+		FVector zeroOrigin = this->frames[0].data[0].GetOrigin();
+        double deltaHeight = origin.Z - zeroOrigin.Z;
+
+        double heightcorrection = abs(this->basePosition.Z / zeroOrigin.Z);
+
+        //A: Instead of B - we set the actorlocation here one time. Here no heightcorrection is used. 
+        // Commenting out the whole B block results in just rotations being used and the Avatar being placed at the correct position.
+        // 
+        //Avatar->GetOwner()->SetActorLocation(FVector(origin.X + this->basePosition.X, origin.Y + this->basePosition.Y, deltaHeight + this->basePosition.Z), false, nullptr, ETeleportType::None);
+        
+        // End A
+
         FVector rHip = this->frames[frame].data[15].GetOrigin();
         FVector lHip = this->frames[frame].data[19].GetOrigin();
         FVector hDir = rHip - lHip;
-        FVector forward = hDir.Cross(FVector::UpVector);*/
-        //Avatar->GetOwner()->SetActorRotation(forward.Rotation().Quaternion(), ETeleportType::None);
+        FVector forward = hDir.Cross(FVector::UpVector);
+        Avatar->GetOwner()->SetActorRotation(forward.Rotation().Quaternion(), ETeleportType::None);
+        
         for (int i = 0; i < this->joints.Num(); i++) {
             FString jointname = this->joints[i]->GetName();
             FQuat baseRotation = TryGetBaseRotation(jointname);
             FQuat animRotation = this->frames[frame].data[i].ToQuat();
             //if (jointname == TEXT("Hips"))
             //    jointname = TEXT("Avatar");
-            Avatar->SetBoneRotationByName(FName(jointname), FRotator(animRotation * baseRotation), EBoneSpaces::ComponentSpace);
-            Avatar->SetBoneLocationByName(FName(jointname), this->frames[frame].data[i].GetOrigin() + this->basePosition, EBoneSpaces::ComponentSpace);
+            Avatar->SetBoneRotationByName(FName(jointname), FRotator(animRotation * baseRotation), EBoneSpaces::WorldSpace);
+            FVector jointpos = this->frames[frame].data[i].GetOrigin();
+
+            //B: Instead of A - we set the actorlocation in case of hip bone and multiply by the heightfactor to get the correct height. 
+            if (i == 0) {
+                Avatar->GetOwner()->SetActorLocation(FVector(jointpos.X + this->basePosition.X, jointpos.Y + this->basePosition.Y, deltaHeight + this->basePosition.Z * heightcorrection ));
+            }
+            else {
+                Avatar->SetBoneLocationByName(FName(jointname), jointpos + this->basePosition, EBoneSpaces::WorldSpace);
+            }
+
+            // End B.
+            
             //mesh->SetBoneRotationByName(FName(this->joints[i]->GetName()), FRotator(baseRotation), EBoneSpaces::WorldSpace);
         }
         lastFrame = frame;
@@ -704,7 +735,7 @@ void UBVHAnimation::RecordBaseRotations(UPoseableMeshComponent* mesh) {
     TArray<FName> BoneNames;
     mesh->GetBoneNames(BoneNames);
     for (int i = 0; i < BoneNames.Num(); i++) {
-        this->baseRotations.Add(BoneNames[i].ToString(), FQuat(mesh->GetBoneRotationByName(BoneNames[i], EBoneSpaces::ComponentSpace)));
+        this->baseRotations.Add(BoneNames[i].ToString(), FQuat(mesh->GetBoneRotationByName(BoneNames[i], EBoneSpaces::WorldSpace)));
     }
     this->basePosition = this->GetOwner()->GetActorLocation();
     //mesh->SetBoneRotationByName()
