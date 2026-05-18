@@ -85,6 +85,13 @@ void UBVHAnimation::LoadBVHFile(const FString& FilePath) {
         UE_LOG(LogTemp, Warning, TEXT("FilePath is empty!"));
         GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Red, TEXT("FilePath is empty!"));
     }
+
+    UAvatarOffset* avatarOffset = this->GetOwner()->FindComponentByClass<UAvatarOffset>();
+    if (avatarOffset) {
+        if (avatarOffset->TargetFrame != 0 && !avatarOffset->targetLocationSet) {
+            avatarOffset->CalculateOffsetsFromAlignmentTargetForFrame(avatarOffset->TargetFrame, this, FilePath);
+        }
+    }
 }
 
 void UBVHAnimation::WriteBVHFile(const FString& FilePath) {
@@ -415,8 +422,14 @@ void UBVHAnimation::ParseFrame(const FString& Line) {
         UAvatarOffset* Aoffset = this->GetOwner()->FindComponentByClass<UAvatarOffset>();
         
         if (i == 0 && Aoffset) {
-			Aoffset->CalculateOffetsFromAlignmentTarget();
-            Aoffset->RepositionAndRotationAroundOffset(&mat);
+            if (Aoffset->TargetFrame == 0) { // little hack to init BVHAnimation again.
+                Aoffset->CalculateOffetsFromAlignmentTarget();
+                Aoffset->RepositionAndRotationAroundOffset(&mat);
+            }
+            else {
+                if (Aoffset->targetLocationSet)
+                    Aoffset->RepositionAndRotationAroundOffset(&mat);
+            }
         }
         if (this->joints[i]->GetParentID() >= 0) {
             mat = mat * frame[this->joints[i]->GetParentID()]; // right hand first, opposite to Unity
@@ -517,6 +530,11 @@ void UBVHAnimation::SetUPoseableMesh(UPoseableMeshComponent* avatar)
 }
 
 void UBVHAnimation::VisualizeFrame(int frame) {
+
+    //For debuggin Setting Frame to stop.
+    //frame = this->GetOwner()->GetComponentByClass<UAvatarOffset>()->TargetFrame;
+
+
     // Visualize the specified frame on the mesh
     if (frame < frames.Num()) {
         FVector origin = this->frames[frame].data[0].GetOrigin();

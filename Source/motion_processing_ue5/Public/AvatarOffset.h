@@ -1,8 +1,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "BVHAnimation.h"
 #include "Components/ActorComponent.h"
 #include "AvatarOffset.generated.h"
+
 
 /**
  * AvatarOffset Component manages location and rotation offsets for avatars.
@@ -25,6 +27,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Offsets")
 	FRotator RotationOffset;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Offsets")
+	int32 TargetFrame = 0;
+
+	bool targetLocationSet = false;
+
 	/**
 	 * Simple reposition - applies offset every frame (causes foot sliding)
 	 * @param Avatar - The actor to reposition
@@ -38,6 +45,8 @@ public:
 	void RepositionAndRotationAroundOffset(FMatrix* RootLocalMat);
 
 	void CalculateOffetsFromAlignmentTarget();
+
+	void CalculateOffsetsFromAlignmentTargetForFrame(int32 Frame, UBVHAnimation* anim,const FString& FilePath);
 
 protected:
 	virtual void BeginPlay() override;
