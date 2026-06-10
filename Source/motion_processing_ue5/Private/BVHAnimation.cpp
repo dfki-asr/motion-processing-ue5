@@ -73,6 +73,7 @@ void UBVHAnimation::LoadBVHFile(const FString& FilePath) {
         if (FFileHelper::LoadFileToString(FileContent, *FilePath)) {
             // Print the content of the file
             ParseBVHFile(FileContent);
+            CalculateLocalTransformsWithBaseRotationsApplied();
         }
         else {
             // Failed to read the file, print a warning
@@ -98,6 +99,18 @@ void UBVHAnimation::WriteBVHFile(const FString& FilePath) {
     if (!FPaths::FileExists(FilePath)) {
         FString content = WriteBVHHierarchy();
         content += WriteMotionData();
+        FFileHelper::SaveStringToFile(content, *FilePath);
+    }
+    else {
+        UE_LOG(LogTemp, Warning, TEXT("File already exists empty!"));
+    }
+}
+
+void UBVHAnimation::WriteBVHFileWithBaseRotationsApplied(const FString& FilePath)
+{
+    if (!FPaths::FileExists(FilePath)) {
+        FString content = WriteBakedBVHHierarchy();
+        content += WriteMotionDataWithBakedAnimation();
         FFileHelper::SaveStringToFile(content, *FilePath);
     }
     else {
@@ -152,6 +165,24 @@ FString UBVHAnimation::WriteBVHHierarchy() {
     hierarchy += TEXT("MOTION");
     hierarchy += LINE_TERMINATOR;
     hierarchy += TEXT("Frames: ") + FString::FromInt(frames.Num());
+    hierarchy += LINE_TERMINATOR;
+    hierarchy += TEXT("Frame Time: ") + FString::SanitizeFloat(this->FrameTime);
+    hierarchy += LINE_TERMINATOR;
+
+    return hierarchy;
+}
+
+FString UBVHAnimation::WriteBakedBVHHierarchy()
+{
+    FString hierarchy = TEXT("HIERARCHY");
+    int32 currentUJointID = 0;
+    FString Spaces = TEXT("");
+    WriteBakedUJointData(currentUJointID, hierarchy, Spaces);
+    hierarchy += LINE_TERMINATOR;
+    hierarchy += TEXT("MOTION");
+    hierarchy += LINE_TERMINATOR;
+    //Add 1 for Rest Pose
+    hierarchy += TEXT("Frames: ") + FString::FromInt(frames.Num() + 1);
     hierarchy += LINE_TERMINATOR;
     hierarchy += TEXT("Frame Time: ") + FString::SanitizeFloat(this->FrameTime);
     hierarchy += LINE_TERMINATOR;
@@ -253,10 +284,122 @@ FString UBVHAnimation::WriteUJointData(int32& currentUJointID, FString& jointDat
     return jointData;
 }
 
+FString UBVHAnimation::WriteBakedUJointData(int32& currentUJointID, FString& jointData, FString& Spaces)
+{
+    jointData += LINE_TERMINATOR;
+    if (currentUJointID == 0) {
+        jointData += Spaces + TEXT("ROOT ");
+    }
+    else {
+        jointData += Spaces + TEXT("JOINT ");
+    }
+    jointData += joints[currentUJointID]->GetName();
+    jointData += LINE_TERMINATOR;
+    jointData += Spaces + TEXT("{");
+    Spaces += TEXT(" ");
+    jointData += LINE_TERMINATOR;
+	// Instead of the bvh offsets, we apply the base pose transformations as offsets to the joints, 
+    // so that the baked animation can be applied to a 
+    // T-Pose character in Blender without the need of applying additional base rotations.
+    //FVector offset = joints[currentUJointID]->GetOffset(); // Reading in Offset has order ZXY
+	FVector offset = AvatarOffsets.Contains(joints[currentUJointID]->GetName()) ? AvatarOffsets[joints[currentUJointID]->GetName()] : joints[currentUJointID]->GetOffset();
+    
+    FString XString = FString::Printf(TEXT("%.6f"), -offset.Y);
+    FString YString = FString::Printf(TEXT("%.6f"), offset.Z);
+    FString ZString = FString::Printf(TEXT("%.6f"), offset.X);
+    FString Offsets = XString + TEXT(" ") + YString + TEXT(" ") + ZString;
+    jointData += Spaces + TEXT("OFFSET ") + Offsets;
+    jointData += LINE_TERMINATOR;
+    TArray<FString> channels = joints[currentUJointID]->GetChannels();
+    FString channelsString;
+
+    for (int32 i = 0; i < channels.Num(); ++i)
+    {
+        // Append each entry to the result string
+        // Changes made to have UE rotationalOrder hardcoded. When this is not needed, you can delete this conditional.
+        if (channels[i].Contains(TEXT("position"))) {
+            FString channel = channels[i];
+            channel[0] = FChar::ToUpper(channel[0]); //Transform XYZ to uppercase
+
+            channelsString += channel;
+
+            // Add a space if it's not the last entry
+            if (i != channels.Num() - 1)
+            {
+                channelsString += TEXT(" ");
+            }
+        }
+        else {
+            break;
+
+        }
+    }
+
+    // fixing rotation order to YXZ
+    channelsString += TEXT("Yrotation Xrotation Zrotation");
+
+    jointData += Spaces + TEXT("CHANNELS ") + FString::FromInt(channels.Num()) + TEXT(" ") + channelsString;
+
+    /* // Hip has no childs right now, check if this is right, otherwise hardcode the limbs we need here.
+      if (currentUJointID == 0) {
+          currentUJointID++;
+          WriteUJointData(currentUJointID, jointData, Spaces);
+          currentUJointID = 15;
+          WriteUJointData(currentUJointID, jointData, Spaces);
+          currentUJointID = 19;
+          WriteUJointData(currentUJointID, jointData, Spaces);
+      }
+      else {�*/
+    TArray<int32> ChildrenIDs = joints[currentUJointID]->GetChildrenIDs();
+    if (ChildrenIDs.Num() > 0) {
+        for (int32 i = 0; i < ChildrenIDs.Num(); ++i)
+        {
+            currentUJointID = ChildrenIDs[i];
+            WriteBakedUJointData(currentUJointID, jointData, Spaces);
+        }
+    }
+    else {
+        //Write Endpoint.
+        jointData += LINE_TERMINATOR;
+        jointData += Spaces + TEXT("End Site");
+        jointData += LINE_TERMINATOR;
+        jointData += Spaces + TEXT("{");
+        Spaces += TEXT(" ");
+        jointData += LINE_TERMINATOR;
+        FVector endoffset = joints[currentUJointID]->GetEndsite(); // Reading in Endsite has order XYZ
+        FString EXString = FString::Printf(TEXT("%.6f"), endoffset.X);
+        FString EYString = FString::Printf(TEXT("%.6f"), endoffset.Y);
+        FString EZString = FString::Printf(TEXT("%.6f"), endoffset.Z);
+        FString ENDOffsets = EXString + TEXT(" ") + EYString + TEXT(" ") + EZString;
+        jointData += Spaces + TEXT("OFFSET ") + ENDOffsets;
+        jointData += LINE_TERMINATOR;
+        Spaces = Spaces.LeftChop(1);
+        jointData += Spaces + TEXT("}");
+    }
+    //}
+    jointData += LINE_TERMINATOR;
+    Spaces = Spaces.LeftChop(1);
+    jointData += Spaces + TEXT("}");
+    return jointData;
+}
+
 FString UBVHAnimation::WriteMotionData() {
     FString motion = FString(TEXT(""));
     for (int frame = 0; frame < frames.Num(); frame++) {
         motion += WriteMotionFrame(frame);
+    }
+
+    return motion;
+}
+
+FString UBVHAnimation::WriteMotionDataWithBakedAnimation()
+{
+    FString motion = FString(TEXT(""));
+	//WriteMotionFrame for TPose at start of the file, so that the animation can be applied to a T-Pose character in Blender without the need of applying additional base rotations.
+	motion = WriteMotionFrameWithBaseRotation(this->zeroPosture);
+    for (int frame = 0; frame < frames.Num(); frame++) {
+		TArray<FMatrix> frameMatrix = frames[frame].data;
+        motion += WriteMotionFrameWithBaseRotation(frameMatrix);
     }
 
     return motion;
@@ -340,6 +483,174 @@ FString UBVHAnimation::WriteMotionFrame(int frame) {
     return motion;
 }
 
+/// <summary>
+/// TODO: Fix this
+/// This may not work as intended. 
+/// Import in Blender is broken the same way.
+/// While the animation is correctly imported in our Prototype, the rest pose in Blender is not correct, resulting in a mismatch between exported fbx animation and our rig.
+/// </summary>
+/// <param name="frame"></param>
+/// <returns></returns>
+FString UBVHAnimation::WriteMotionFrameWithBaseRotation(TArray<FMatrix> frameMatrix)
+{
+    /*
+    FString motion = FString(TEXT(""));
+    for (int joint = 0; joint < frames[frame].data.Num(); joint++)
+    {
+        FString jointName = joints[joint]->GetName();
+
+        // ── Helper lambda: returns the base-rotation-baked global matrix
+        //    for any joint index, mirroring the visualisation step:
+        //    animRotation * baseRotation
+        auto GetBakedGlobalMat = [&](int idx) -> FMatrix
+            {
+                FMatrix raw = frames[frame].data[idx];
+                FQuat baseRot = TryGetBaseRotation(joints[idx]->GetName());
+                FQuat baked = raw.ToQuat() * baseRot;
+                FMatrix result = FRotationMatrix::Make(baked);
+                result.SetOrigin(raw.GetOrigin());   // translation unchanged
+                return result;
+            };
+
+        FMatrix globalMat = GetBakedGlobalMat(joint);
+        FMatrix localMat;
+
+        if (joints[joint]->GetParentID() >= 0)
+        {
+            //Conversion wrong
+            // Parent must use the same baked matrix so the local-space
+            // decomposition is consistent.
+            FMatrix bakedParent = GetBakedGlobalMat(joints[joint]->GetParentID());
+            FMatrix InverseParentMatrix = bakedParent.Inverse();
+            localMat = globalMat * InverseParentMatrix;
+            
+
+        }
+        else
+        {
+            localMat = globalMat;
+        }
+
+        
+
+        // Write the UJointData by inversing parseLocalTransformMatrix.
+        FVector pos = localMat.GetOrigin();
+
+        //Apply Offsets of our own Avatar instead of bvh ones.
+        FVector offset = this->AvatarOffsets[jointName];
+        pos -= offset;*/
+
+    FString motion = FString(TEXT(""));
+
+    // Pre-calculate the correct Baked Global Matrices for this frame
+    TArray<FMatrix> BakedGlobalMatrices;
+    BakedGlobalMatrices.SetNumUninitialized(frameMatrix.Num());
+
+    for (int joint = 0; joint < frameMatrix.Num(); joint++)
+    {
+        FString jointName = joints[joint]->GetName();
+        FMatrix raw = frameMatrix[joint];
+        
+        FQuat baseRot = TryGetBaseRotation(jointName);
+        FQuat bakedRot = raw.ToQuat() * baseRot;
+
+        FMatrix resultMat = FRotationMatrix::Make(bakedRot);
+
+        int parentID = joints[joint]->GetParentID();
+        if (parentID >= 0)
+        {
+            FVector localOffset = AvatarOffsets.Contains(jointName) ? AvatarOffsets[jointName] : joints[joint]->GetOffset();
+            FVector newGlobalPos = BakedGlobalMatrices[parentID].TransformPosition(localOffset);
+            resultMat.SetOrigin(newGlobalPos);
+        }
+        else
+        {
+            resultMat.SetOrigin(raw.GetOrigin());
+        }
+
+        BakedGlobalMatrices[joint] = resultMat;
+    }
+
+    for (int joint = 0; joint < frameMatrix.Num(); joint++)
+    {
+        FString jointName = joints[joint]->GetName();
+        
+        // Use our rebuilt matrices
+        FMatrix globalMat = BakedGlobalMatrices[joint];
+        FMatrix localMat;
+
+        if (joints[joint]->GetParentID() >= 0)
+        {
+            FMatrix bakedParent = BakedGlobalMatrices[joints[joint]->GetParentID()];
+            FMatrix InverseParentMatrix = bakedParent.Inverse();
+            localMat = globalMat * InverseParentMatrix;
+        }
+        else
+        {
+            localMat = globalMat;
+        }
+
+        // Because we rebuilt the matrices using AvatarOffsets, 
+        // localMat.GetOrigin() will naturally yield AvatarOffsets!
+        FVector pos = localMat.GetOrigin();
+
+        // Apply Offsets of our own Avatar
+        FVector offset = this->AvatarOffsets.Contains(jointName) ? this->AvatarOffsets[jointName] : FVector::ZeroVector;
+        pos -= offset; // This successfully zeros out translation for limb bones, leaving only root motion
+
+        // Transform coordinate system back to BVH
+        FQuat quatUE = localMat.ToQuat();
+        FQuat quat = FQuat::Identity;
+        quat.X = -quatUE.Y;
+        quat.Y = quatUE.Z;
+        quat.Z = quatUE.X;
+        quat.W = -quatUE.W;
+
+        // from matrix to YXZ
+
+        FMatrix m = quat.ToMatrix();
+        FVector eulerYXZ;
+
+        // Implementation adapted from three.js/src/math/Euler.js (MIT License)
+        // See THIRD_PARTY_LICENSES.txt for attribution details.
+        // START of adapted Code Segment
+        // <------------------------------------------------------------------------------------------->
+        eulerYXZ.X = FMath::RadiansToDegrees(FMath::Asin(-FMath::Clamp(m.M[2][1], -1.0, 1.0)));
+        if (std::abs(m.M[1][2]) < 0.9999999) {
+            eulerYXZ.Y = FMath::RadiansToDegrees(FMath::Atan2(m.M[2][0], m.M[2][2]));
+            eulerYXZ.Z = FMath::RadiansToDegrees(FMath::Atan2(m.M[0][1], m.M[1][1]));
+        }
+        else {
+            eulerYXZ.Y = FMath::RadiansToDegrees(FMath::Atan2(-m.M[0][2], m.M[0][0]));
+            eulerYXZ.Z = 0;
+        }
+        // <------------------------------------------------------------------------------------------->
+        // END of adapted Code Segment
+
+        for (int c = 0; c < joints[joint]->GetChannels().Num(); c++) {
+            if (joints[joint]->GetChannels()[c].EndsWith("position")) {
+                if (joints[joint]->GetChannels()[c].StartsWith("x"))
+                    motion += FString::Printf(TEXT("%.6f"), -pos.Y) + TEXT(" "); //X in bvh corresponds to Unreal -Y
+                else if (joints[joint]->GetChannels()[c].StartsWith("y"))
+
+
+                    motion += FString::Printf(TEXT("%.6f"), pos.Z) + TEXT(" "); // Y in bvh corresponds to Z in Unreal
+                else if (joints[joint]->GetChannels()[c].StartsWith("z"))
+                    motion += FString::Printf(TEXT("%.6f"), pos.X) + TEXT(" "); // Z in bvh corresponds to X in Unreal
+            }
+            else {
+                motion += FString::Printf(TEXT("%.6f"), eulerYXZ.Y) + TEXT(" ");
+                c++;
+                motion += FString::Printf(TEXT("%.6f"), eulerYXZ.X) + TEXT(" ");
+                c++;
+                motion += FString::Printf(TEXT("%.6f"), eulerYXZ.Z) + TEXT(" ");
+            }
+        }
+    }
+    motion += LINE_TERMINATOR;
+    return motion;
+}
+
 void UBVHAnimation::ParseBVHFile(const FString& FileContent) {
     // Split the file content by lines
     TArray<FString> Lines;
@@ -401,6 +712,7 @@ void UBVHAnimation::ParseBVHFile(const FString& FileContent) {
     while (LineIndex < Lines.Num() - 1) {
         Line = UBVHAnimation::NextLine(LineIndex, Lines);
         ParseFrame(Line);
+		//ParseLocalFrame(Line);
     }
     GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Red, TEXT("BVH File parsed"));
     Currentframe = 0;
@@ -441,6 +753,32 @@ void UBVHAnimation::ParseFrame(const FString& Line) {
     this->frames.Add(_frame);
 }
 
+/// <summary>
+/// Create Local Frame Array to be used to send to Retargeting Services.
+/// </summary>
+/// <param name="Line"></param>
+void UBVHAnimation::ParseLocalFrame(const FString& Line)
+{
+    TArray<FString> Tokens;
+    Line.ParseIntoArray(Tokens, TEXT(" "));
+    int counter = 0;
+    TArray<FMatrix> frame;
+
+    //FMatrix axisCorrectionMatrix = FRotationMatrix(FRotator(0, CorrectionAngle, 0));
+    for (int i = 0; i < this->joints.Num(); i++) {
+        //TODO: Maybe it is not enough to store the local frames from bvh -> Might be needed to localize frames after Baserotations.
+        FMatrix mat = ParseLocalFrameWithoutConversion(this->joints[i], Tokens, counter);
+
+        //TODO: Look if Offsets are needed in this case.
+        //UAvatarOffset* Aoffset = this->GetOwner()->FindComponentByClass<UAvatarOffset>();      
+
+        frame.Add(mat);
+    }
+    FAnimFrame _frame = FAnimFrame();
+    _frame.data = frame;
+    this->Localframes.Add(_frame);
+}
+
 
 
 FMatrix UBVHAnimation::parseLocalTransformMatrix(UJoint* j, TArray<FString>& frame, int& counter) {
@@ -466,6 +804,36 @@ FMatrix UBVHAnimation::parseLocalTransformMatrix(UJoint* j, TArray<FString>& fra
     mat.SetOrigin(trans);
     return mat;
 }
+
+FMatrix UBVHAnimation::ParseLocalFrameWithoutConversion(UJoint* j, TArray<FString>& frame, int& counter)
+{
+    FVector trans = FVector(0, 0, 0);
+    FQuat rot = FQuat::Identity;
+    for (int i = 0; i < j->GetChannels().Num(); i++) {
+        if (j->GetChannels()[i].EndsWith("position")) {
+            if (j->GetChannels()[i].StartsWith("x")) trans.Y = -FCString::Atof(*frame[counter]);
+            else if (j->GetChannels()[i].StartsWith("y")) trans.Z = FCString::Atof(*frame[counter]);
+            else if (j->GetChannels()[i].StartsWith("z")) trans.X = FCString::Atof(*frame[counter]);
+        }
+        else {
+            float val = FCString::Atof(*frame[counter]);
+            if (j->GetChannels()[i].StartsWith("x")) val = -val;
+            rot = FQuat(UBVHAnimation::Axes[j->GetChannels()[i]], FMath::DegreesToRadians(val)) * rot; // right first then left, opposite of Unity
+        }
+        counter++;
+    }
+    //rot.W = -rot.W;
+    rot.Normalize();
+    
+    trans += j->GetOffset();
+    FMatrix mat = rot.ToMatrix();
+
+    // Reducing Translation scale to avoid avatar jumping around in scene. for LiveLink
+    mat.SetOrigin(trans /100);
+    return mat;
+}
+
+
 
 
 UJoint* UBVHAnimation::ParseUJoint(const TArray<FString>& Lines, int32& LineIndex, int32 CurrentUJointID, int32 ParentID) {
@@ -570,11 +938,45 @@ void UBVHAnimation::VisualizeFrame(int frame) {
                 Avatar->GetOwner()->SetActorLocation(FVector(jointpos.X + this->basePosition.X, jointpos.Y + this->basePosition.Y, deltaHeight + this->basePosition.Z * heightcorrection ));
             }
             else {
-                Avatar->SetBoneLocationByName(FName(jointname), jointpos + this->basePosition, EBoneSpaces::WorldSpace);
+                Avatar->SetBoneLocationByName(FName(jointname), jointpos + this->basePosition , EBoneSpaces::WorldSpace);
             }
 
             // End B.
             
+            //mesh->SetBoneRotationByName(FName(this->joints[i]->GetName()), FRotator(baseRotation), EBoneSpaces::WorldSpace);
+        }
+        lastFrame = frame;
+        Currentframe = frame;
+        //OnFrameUpdate.Broadcast(frame, frame * this->FrameTime);
+    }
+}
+
+void UBVHAnimation::VisualizeFrameWithoutBaseRotations(int frame, bool withLocation)
+{
+    //For debuggin Setting Frame to stop.
+    //frame = this->GetOwner()->GetComponentByClass<UAvatarOffset>()->TargetFrame;
+
+
+    // Visualize the specified frame on the mesh
+    if (frame < frames.Num()) {
+
+        for (int i = 0; i < this->joints.Num(); i++) {
+            FString jointname = this->joints[i]->GetName();
+         
+            FQuat animRotation = this->frames[frame].data[i].ToQuat();
+            //if (jointname == TEXT("Hips"))
+            //    jointname = TEXT("Avatar");
+            Avatar->SetBoneRotationByName(FName(jointname), FRotator(animRotation), EBoneSpaces::WorldSpace);
+            FVector jointpos = this->frames[frame].data[i].GetOrigin();
+            
+            //B: Instead of A - we set the actorlocation in case of hip bone and multiply by the heightfactor to get the correct height. 
+            
+            if(withLocation)
+                Avatar->SetBoneLocationByName(FName(jointname), jointpos + this->basePosition, EBoneSpaces::WorldSpace);
+            
+            
+            // End B.
+
             //mesh->SetBoneRotationByName(FName(this->joints[i]->GetName()), FRotator(baseRotation), EBoneSpaces::WorldSpace);
         }
         lastFrame = frame;
@@ -597,6 +999,16 @@ FString UBVHAnimation::FMatrix2String(FMatrix m) {
         }
     }
     return MatrixString;
+}
+
+TArray<TTuple<FString, int32>> UBVHAnimation::GetJointHierarchy()
+{
+	TArray<TTuple<FString, int32>> hierarchy;
+    for (UJoint* joint : joints)
+    {
+		hierarchy.Add(MakeTuple(joint->GetName(), joint->GetParentID()));
+	}
+    return hierarchy;
 }
 
 void UBVHAnimation::ExtractGlobalPositions(FString FilePath, bool& bOutSuccess, FString& OutInfoMessage) {
@@ -640,84 +1052,11 @@ void UBVHAnimation::ExtractGlobalPositions(FString FilePath, bool& bOutSuccess, 
     OutInfoMessage = FString::Printf(TEXT("Data File Success."), *dataFilePath);
 
 }
-/*
-void UBVHAnimation::ExtractGlobalPositions(FString FilePath, bool& bOutSuccess, FString& OutInfoMessage) {
-    FString jointList = "";
-    FString jointData = "";
-    FString infoFilePath = FilePath + "_info.txt";
-    FString dataFilePath = FilePath + "_data.txt";
-
-    //Get all joint names and there number
-    for (int n = 0; n < this->joints.Num(); n++) {
-        FString jointname = this->joints[n]->GetName();
-        jointList = jointList + FString::FromInt(n) + "_" +jointname + "\n";
-    }
-    //Write the names into an info file and return if not successful
-    if (!FFileHelper::SaveStringToFile(jointList, *infoFilePath)) {
-        bOutSuccess = false;
-        OutInfoMessage = FString::Printf(TEXT("Failed to write info txt."), *infoFilePath);
-        return;
-    }
-    OutInfoMessage = FString::Printf(TEXT("Info File Success."), *infoFilePath);
-
-    //Iterate through all frames and get the positional values of each joint
-    for (int frame = 0; frame < frames.Num(); frame++) {
-        
-        FTransform rootTransform = Avatar->GetOwner()->GetActorTransform();
-        VisualizeFrame(frame);
-        FVector currentRootPos = Avatar->GetOwner()->GetActorLocation();
-        FVector currentForwardVec = Avatar->GetOwner()->GetActorForwardVector();
-        
-        FVector DeltaPos = rootTransform.InverseTransformPosition(currentRootPos);
-        FVector DeltaFwrd = rootTransform.InverseTransformVector(currentForwardVec);
-       
-        // Compute next root position and forward direction
-        // compute delta
-
-        for (int i = 0; i < this->joints.Num(); i++) {
-            
-            // FVector pos = this->frames[frame].data[i].GetOrigin();
-            FVector pos = Avatar->GetBoneLocationByName(FName(this->joints[i]->GetName()), EBoneSpaces::ComponentSpace);
-            //joint positions
-            FString joint_x = FString::SanitizeFloat(pos.X);
-            FString joint_y = FString::SanitizeFloat(pos.Y);
-            FString joint_z = FString::SanitizeFloat(pos.Z);
-            jointData += joint_x + "," + joint_y + "," + joint_z;
-            
-
-            //joint rotations
-            FString jointname = this->joints[i]->GetName();
-            FQuat baseRotation = TryGetBaseRotation(jointname);
-            //FQuat rot = this->frames[frame].data[i].ToQuat();
-            FQuat rot = Avatar->GetBoneRotationByName(FName(this->joints[i]->GetName()), EBoneSpaces::ComponentSpace).Quaternion();
-            FMatrix animMat = (rot).ToMatrix();
-
-            //Only export the columns and reconstruct the data by cross product
-            for (int rowNr = 0; rowNr < 2; ++rowNr) {
-                FVector axis = animMat.GetColumn(rowNr);
-                jointData += FString::Printf(TEXT(",%f,%f,%f"), axis.X, axis.Y, axis.Z);
-            }
-
-            if (i < this->joints.Num() - 1) {
-                jointData += ",";
-            }
-        }
-        //Add the deltas of the frame after all the joint data
-        jointData += FString::Printf(TEXT(",%f,%f,%f"), DeltaPos.X, DeltaPos.Y, DeltaPos.Z);
-        jointData += FString::Printf(TEXT(",%f,%f,%f"), DeltaFwrd.X, DeltaFwrd.Y, DeltaFwrd.Z);
-
-        jointData += "\n";
-    }
-    //Write the data into a data file and return if not succesful
-    if (!FFileHelper::SaveStringToFile(jointData, *dataFilePath)) {
-        bOutSuccess = false;
-        OutInfoMessage = FString::Printf(TEXT("Failed to write data txt."), *dataFilePath);
-        return;
-    }
-    OutInfoMessage = FString::Printf(TEXT("Data File Success."), *dataFilePath);
-
+void UBVHAnimation::SetHeightToBasePosition(float height)
+{
+	this->basePosition.Z += height;
 }
-*/
+
 
 void UBVHAnimation::PushNewFrame(UPoseableMeshComponent* mesh) {
     TArray<FMatrix> newFrame; 
@@ -754,6 +1093,58 @@ void UBVHAnimation::RecordBaseRotations(UPoseableMeshComponent* mesh) {
     mesh->GetBoneNames(BoneNames);
     for (int i = 0; i < BoneNames.Num(); i++) {
         this->baseRotations.Add(BoneNames[i].ToString(), FQuat(mesh->GetBoneRotationByName(BoneNames[i], EBoneSpaces::WorldSpace)));
+        //For Baking the Animation to an Avatar, we need to store the Avataroffsets to override the original Offsets.
+        
+        // This approach did yield good results when applying the Animation back to the target.
+        FName ParentBoneName = mesh->GetParentBone(BoneNames[i]);
+        if (ParentBoneName != NAME_None && !(BoneNames[i] == "Hips")) {
+
+            // 1. Get pure World locations in absolute Unreal units (cm)
+            FVector ChildWorldLoc = mesh->GetBoneLocationByName(BoneNames[i], EBoneSpaces::WorldSpace);
+            FVector ParentWorldLoc = mesh->GetBoneLocationByName(ParentBoneName, EBoneSpaces::WorldSpace);
+
+            // 2. Get the Parent's pure World Rotation
+            FQuat ParentWorldRot = mesh->GetBoneRotationByName(ParentBoneName, EBoneSpaces::WorldSpace).Quaternion();
+
+            // 3. Find the directional vector from parent to child in World Space
+            FVector WorldDirection = ChildWorldLoc - ParentWorldLoc;
+
+            // 4. Un-rotate the vector to map it into the Parent's Local Space (ignoring scale!)
+            FVector LocalOffset = ParentWorldRot.Inverse() * WorldDirection;
+
+            this->AvatarOffsets.Add(BoneNames[i].ToString(), LocalOffset);
+        }
+        else {
+            this->AvatarOffsets.Add(BoneNames[i].ToString(), FVector::ZeroVector);
+        }
+        
+        /*
+        FName ParentBoneName = mesh->GetParentBone(BoneNames[i]);
+        if (ParentBoneName != NAME_None && !(BoneNames[i] == "Hips")) {
+            // Get World transforms
+            FTransform BoneWorld = mesh->GetBoneTransformByName(BoneNames[i], EBoneSpaces::WorldSpace);
+            FTransform ParentWorld = mesh->GetBoneTransformByName(ParentBoneName, EBoneSpaces::WorldSpace);
+
+            // Extract the LOCAL transform of the bone relative to its parent
+            FTransform LocalTransform = BoneWorld.GetRelativeTransform(ParentWorld);
+            this->AvatarOffsets.Add(BoneNames[i].ToString(), LocalTransform.GetLocation());
+        }
+        else {
+            this->AvatarOffsets.Add(BoneNames[i].ToString(), FVector::ZeroVector);
+        }
+        */
+        
+        /*
+		FVector BoneGlobalLoc = mesh->GetBoneLocationByName(BoneNames[i], EBoneSpaces::WorldSpace);
+		FName ParentBoneName = mesh->GetParentBone(BoneNames[i]);
+        if (ParentBoneName != NAME_None && !(BoneNames[i] == "Hips")) {
+			FVector ParentBoneGlobalLoc = mesh->GetBoneLocationByName(ParentBoneName, EBoneSpaces::WorldSpace);
+			FVector Offset = BoneGlobalLoc - ParentBoneGlobalLoc;
+            this->AvatarOffsets.Add(BoneNames[i].ToString(), Offset);
+        }
+        else {
+            this->AvatarOffsets.Add(BoneNames[i].ToString(), FVector::ZeroVector);
+        }*/
     }
     this->basePosition = this->GetOwner()->GetActorLocation();
     //mesh->SetBoneRotationByName()
@@ -1061,6 +1452,19 @@ TArray<FVector> UBVHAnimation::GetRootLocalUp(int frame, int referenceframe = -1
     return localUps;
 }
 
+TArray<FTransform> UBVHAnimation::GetLocalJointTransform(int frame)
+{       
+	TArray<FMatrix> localMatrices = this->Localframes[frame].data;
+    TArray<FTransform> localTransforms;
+    localTransforms.Reserve(localMatrices.Num());
+    
+    for (FMatrix m : localMatrices) {
+        localTransforms.Add(FTransform(m));
+    }
+
+	return localTransforms;
+}
+
 FVector UBVHAnimation::GetCenterOfGravity(int frame)
 {
     FVector cog = FVector::Zero();
@@ -1070,6 +1474,118 @@ FVector UBVHAnimation::GetCenterOfGravity(int frame)
     }
     cog = this->frames[frame].data[0].TransformPosition(cog);
     return cog;
+}
+
+TArray<FTransform> UBVHAnimation::GetGlobalTransformsWithBaseRotationApplied(int frame)
+{
+    //Mirror Implementation from VisualizeFrame.
+
+    TArray<FTransform> OutMatrices;
+
+    // Safety check for valid frame
+    if (frame < 0 || frame >= this->frames.Num())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("GetGlobalBaseRotatedTransform: Invalid frame index."));
+        return OutMatrices;
+    }
+
+    // Pre-allocate the array for performance
+    OutMatrices.SetNumUninitialized(this->joints.Num());
+
+    // -- Root & Height Offset Calculations (From your original code) --
+    FVector origin = this->frames[frame].data[0].GetOrigin();
+    FVector zeroOrigin = this->frames[0].data[0].GetOrigin();
+
+    double deltaHeight = origin.Z - zeroOrigin.Z;
+    // Note: FMath::Abs is preferred in UE C++ over abs()
+    double heightcorrection = FMath::Abs(this->basePosition.Z / zeroOrigin.Z);
+
+    // -- Optional: Actor Rotation --
+    // FVector rHip = this->frames[frame].data[15].GetOrigin();
+    // FVector lHip = this->frames[frame].data[19].GetOrigin();
+    // FVector hDir = rHip - lHip;
+    // FVector forward = hDir.Cross(FVector::UpVector);
+    // FQuat ActorRotation = forward.Rotation().Quaternion();
+
+    // Iterate through all joints
+    for (int i = 0; i < this->joints.Num(); i++)
+    {
+        FString jointname = this->joints[i]->GetName();
+
+        // 1. Calculate Final Rotation
+        FQuat baseRotation = TryGetBaseRotation(jointname);
+        FQuat animRotation = this->frames[frame].data[i].ToQuat();
+        FQuat FinalRotation = animRotation * baseRotation;
+
+        // 2. Calculate Final Position
+        FVector jointpos = this->frames[frame].data[i].GetOrigin();
+        FVector FinalPosition;
+
+        if (i == 0)
+        {
+            // Root bone logic with your height correction (Your Block B)
+            FinalPosition = FVector(
+                jointpos.X + this->basePosition.X,
+                jointpos.Y + this->basePosition.Y,
+                deltaHeight + (this->basePosition.Z * heightcorrection)
+            )/100;
+        }
+        else
+        {
+            // Standard bone logic
+            FinalPosition = (jointpos + this->basePosition)/100;
+        }
+
+        // 3. Build the Transform and convert to Matrix
+        FTransform BoneTransform(FinalRotation, FinalPosition, FVector::OneVector);
+    }
+
+    return OutMatrices;
+
+}
+
+/// <summary>
+/// YEEEES, this works! for LiveLink Retargeting!
+/// </summary>
+void UBVHAnimation::CalculateLocalTransformsWithBaseRotationsApplied()
+{
+	this->Localframes.Empty();
+
+    for (int frame = 0; frame < this->frames.Num(); frame++) {
+
+		//For each frame we calculate the globalmatrices with the base rotation applied.
+        TArray<FMatrix> globalMatrices;
+        for (int i = 0; i < this->joints.Num(); i++) {
+            FString jointname = this->joints[i]->GetName();
+            FQuat baseRotation = TryGetBaseRotation(jointname);
+            FQuat animRotation = this->frames[frame].data[i].ToQuat();
+            FQuat FinalRotation = animRotation * baseRotation;
+            FVector jointpos = this->frames[frame].data[i].GetOrigin();
+            FMatrix finalMat = FinalRotation.ToMatrix();
+            finalMat.SetOrigin(jointpos);
+            globalMatrices.Add(finalMat);
+        }
+		//After that we calculate the local matrices from the global matrices and save them in the Localframes array.
+		TArray<FMatrix> localMatrices;
+		for (int i = 0; i < this->joints.Num(); i++) {
+            int parentID = this->joints[i]->GetParentID();
+            if (parentID >= 0) {
+                FMatrix localMat = globalMatrices[i] * globalMatrices[parentID].Inverse();
+
+                //REscale Translation by scale factor. 
+				localMat.SetOrigin(localMat.GetOrigin() / 100);
+                localMatrices.Add(localMat);
+            }
+            else {
+				FMatrix localMat = globalMatrices[i];
+				localMat.SetOrigin(localMat.GetOrigin() / 100);
+                localMatrices.Add(localMat);
+            }
+        }
+        FAnimFrame _frame = FAnimFrame();
+        _frame.data = localMatrices;
+        this->Localframes.Add(_frame);
+	}
 }
 
 void UBVHAnimation::ClearAnimationData() {

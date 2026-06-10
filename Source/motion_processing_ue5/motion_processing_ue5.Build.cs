@@ -35,6 +35,7 @@ public class motion_processing_ue5 : ModuleRules
 			{
 				"Core",
 				"Engine",
+				"IKRig", "AnimGraphRuntime", "LiveLink",  "LiveLinkInterface",  "LiveLinkAnimationCore"
 				// ... add other public dependencies that you statically link with here ...
 			}
 			);

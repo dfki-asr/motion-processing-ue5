@@ -47,6 +47,8 @@ protected:
     virtual void BeginPlay() override;
 
 public:
+
+
     // Called every frame
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
@@ -55,6 +57,11 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "MotionProcessing")
     void WriteBVHFile(const FString& FilePath);
+
+    //TODO: Make an export Function which exports the animation baked to the current rig to be used in Blender. Check with specific
+    // Visualize frame function to apply without baserotations.
+    UFUNCTION(BlueprintCallable, Category = "MotionProcessing")
+    void WriteBVHFileWithBaseRotationsApplied(const FString& FilePath);
 
     UFUNCTION(BlueprintCallable, Category = "MotionProcessing")
     void OnlineWriteStart(const FString& FilePath, int fps);
@@ -87,7 +94,13 @@ public:
     void VisualizeFrame(int frame);
 
     UFUNCTION(BlueprintCallable, Category = "MotionProcessing")
+    void VisualizeFrameWithoutBaseRotations(int frame, bool withLocation);
+
+    UFUNCTION(BlueprintCallable, Category = "MotionProcessing")
     void ExtractGlobalPositions(FString FilePath, bool& bOutSuccess, FString& OutInfoMessage);
+
+    UFUNCTION(BlueprintCallable, Category = "MotionProcessing")
+    void SetHeightToBasePosition(float height);
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MotionProcessing")
     int Currentframe;
@@ -98,9 +111,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MotionProcessing")
     float CorrectionAngle;
 
-    DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnFrameUpdate, int, frame, float, time);
-    UPROPERTY(BlueprintAssignable)
-    FOnFrameUpdate OnFrameUpdate;
+    //DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnFrameUpdate, int, frame, float, time);
+    //UPROPERTY(BlueprintAssignable)
+    //FOnFrameUpdate OnFrameUpdate;
 
 
     // Helper functions for joint operations
@@ -112,6 +125,7 @@ public:
     FString GetJointName(int jointID);
     TArray<FString> GetNames();
     FString FMatrix2String(FMatrix m);
+    TArray<TTuple<FString, int32>> GetJointHierarchy();
 
     // Other member functions...
     FVector GetGlobalJointPosition(FString& Name, int frame);
@@ -161,7 +175,13 @@ public:
     TArray<FVector> GetRootLocalForward(int frame, int referenceframe); // first principle vector of rotation matrix
     TArray<FVector> GetRootLocalUp(int frame, int referenceframe); // second principle vector of rotation matrix
 
+    TArray<FTransform> GetLocalJointTransform(int frame);
+
     FVector GetCenterOfGravity(int frame);
+
+	TArray<FTransform> GetGlobalTransformsWithBaseRotationApplied(int frame);
+
+    void CalculateLocalTransformsWithBaseRotationsApplied();
 
 protected:
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "MotionProcessing")
@@ -176,12 +196,18 @@ protected:
     UPROPERTY()
     FVector basePosition;
 
+	
+
 
     UPROPERTY(EditInstanceOnly, Category = "MotionProcessing")
     TArray<FAnimFrame> frames;
+    UPROPERTY(EditInstanceOnly, Category = "MotionProcessing")
+    TArray<FAnimFrame> Localframes;
 
 private:
     UPoseableMeshComponent* Avatar;
+
+    TMap<FString, FVector> AvatarOffsets;
 
     int lastFrame;
 
@@ -200,14 +226,22 @@ private:
     UJoint* ParseUJoint(const TArray<FString>& Lines, int32& LineIndex, int32 CurrentUJointID, int32 ParentID);
     void ParseFrame(const FString& Line);
 
+    void ParseLocalFrame(const FString& Line);
+
     FString WriteBVHHierarchy();
+	FString WriteBakedBVHHierarchy();
     FString WriteUJointData(int32& currentUJointID, FString& jointData, FString& Spaces);
+    FString WriteBakedUJointData(int32& currentUJointID, FString& jointData, FString& Spaces);
     FString WriteMotionData();
+    FString WriteMotionDataWithBakedAnimation();
     FString WriteMotionFrame(int frame);
+    FString WriteMotionFrameWithBaseRotation(TArray<FMatrix> frameMatrix);
 
     IFileHandle* onlineWriteHandle;
 
     FMatrix parseLocalTransformMatrix(UJoint* j, TArray<FString>& frame, int& counter);
+
+    FMatrix ParseLocalFrameWithoutConversion(UJoint* j, TArray<FString>& frame, int& counter);
     // Other private members...
 
 

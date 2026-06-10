@@ -92,10 +92,8 @@ void UAvatarOffset::CalculateOffsetsFromAlignmentTargetForFrame(int32 f, UBVHAni
 
     //Calculate the location and rotation offset
     LocationOffset = AlignmentTarget->GetActorLocation() - (rotatedPos + this->GetOwner()->GetActorLocation());
-    LocationOffset.Z = 0; // Ignore vertical offset
-
-    //TODO: This needs debugging as we are not at the right position as of now.
-
+    //anim->SetHeightToBasePosition(AlignmentTarget->GetActorLocation().Z);
+    LocationOffset.Z = 0; // Set Vertical Offset to Z of Spawn
 
     this->targetLocationSet = true; // Little hack so we reinit BVHAnimation and the offset is applied again.
 	anim->LoadBVHFile(FilePath);
