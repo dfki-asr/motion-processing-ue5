@@ -914,7 +914,7 @@ void UBVHAnimation::VisualizeFrame(int frame) {
         //A: Instead of B - we set the actorlocation here one time. Here no heightcorrection is used. 
         // Commenting out the whole B block results in just rotations being used and the Avatar being placed at the correct position.
         // 
-        //Avatar->GetOwner()->SetActorLocation(FVector(origin.X + this->basePosition.X, origin.Y + this->basePosition.Y, deltaHeight + this->basePosition.Z), false, nullptr, ETeleportType::None);
+        Avatar->GetOwner()->SetActorLocation(FVector(origin.X + this->basePosition.X, origin.Y + this->basePosition.Y, deltaHeight + this->basePosition.Z), false, nullptr, ETeleportType::None);
         
         // End A
 
@@ -934,13 +934,13 @@ void UBVHAnimation::VisualizeFrame(int frame) {
             FVector jointpos = this->frames[frame].data[i].GetOrigin();
 
             //B: Instead of A - we set the actorlocation in case of hip bone and multiply by the heightfactor to get the correct height. 
-            if (i == 0) {
+            /*if (i == 0) {
                 Avatar->GetOwner()->SetActorLocation(FVector(jointpos.X + this->basePosition.X, jointpos.Y + this->basePosition.Y, deltaHeight + this->basePosition.Z * heightcorrection ));
             }
             else {
                 Avatar->SetBoneLocationByName(FName(jointname), jointpos + this->basePosition , EBoneSpaces::WorldSpace);
             }
-
+            */
             // End B.
             
             //mesh->SetBoneRotationByName(FName(this->joints[i]->GetName()), FRotator(baseRotation), EBoneSpaces::WorldSpace);
